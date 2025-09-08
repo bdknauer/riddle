@@ -1,0 +1,306 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// =============================
+// Groomsmen Riddle Gate
+// Single-file React app you can deploy on Vercel/Netlify/GitHub Pages.
+// Theme: subtle "Riddler" console vibe (dark, neon green), with a secret-code unlock.
+// Security: Messages are AES-GCM encrypted in the bundle; the correct passphrase decrypts them client-side.
+// Admin: Add ?admin=1 to the URL to open a local encryptor that outputs new entries for the DATA array below.
+// =============================
+
+// ---- Utility: base64 conversion helpers ----
+const b64ToArray = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const arrayToB64 = (arr) => btoa(String.fromCharCode(...new Uint8Array(arr)));
+
+// ---- Crypto helpers (Web Crypto API) ----
+async function deriveKey(passphrase, saltB64) {
+  const salt = b64ToArray(saltB64);
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(passphrase),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 120000, hash: "SHA-256" },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptMessage(passphrase, messageObj) {
+  const enc = new TextEncoder();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const saltB64 = arrayToB64(salt);
+  const key = await deriveKey(passphrase, saltB64);
+  const encoded = enc.encode(JSON.stringify(messageObj));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+  return {
+    salt: saltB64,
+    iv: arrayToB64(iv),
+    ciphertext: arrayToB64(ct),
+  };
+}
+
+async function tryDecrypt(passphrase, payload) {
+  try {
+    const key = await deriveKey(passphrase, payload.salt);
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: b64ToArray(payload.iv) },
+      key,
+      b64ToArray(payload.ciphertext)
+    );
+    const dec = new TextDecoder().decode(pt);
+    return JSON.parse(dec);
+  } catch (e) {
+    return null;
+  }
+}
+
+// ---- SAMPLE DATA ----
+// Replace these with your own entries using the Admin Encryptor (add ?admin=1 to the URL in your browser)
+// Each entry is an AES payload. Anyone with the correct passphrase can unlock the matching message.
+const DATA = [
+  {
+    id: "alpha",
+    // passphrase example: "threegreenquestionmarks" (change this!)
+    // message example will render on success
+    salt: "1r5O6pF+gZ3r9Miv2F7iYA==",
+    iv: "i7k3+T9D3vU0qE0v",
+    ciphertext:
+      "sAd8Okc34eM1H3e8O+Qx3k8k6p4p0t1KH6eeBx5n2wHgKpL8a2kBY1mjcOvH+uQ2W7b0cG7N8e0Nqf8k1oYwY0lbiGu2Z9P4m8aH0Z4=",
+  },
+];
+
+// NOTE: The above payloads are placeholders and won't decrypt. Generate real ones via Admin mode.
+
+// ---- Little UI bits ----
+function GlitchText({ text }) {
+  const [glitch, setGlitch] = useState(text);
+  useEffect(() => {
+    let raf;
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!#@$%";
+    const jitter = () => {
+      if (Math.random() < 0.12) {
+        const arr = text.split("");
+        const i = Math.floor(Math.random() * arr.length);
+        arr[i] = chars[Math.floor(Math.random() * chars.length)] || arr[i];
+        setGlitch(arr.join(""));
+      } else {
+        setGlitch(text);
+      }
+      raf = requestAnimationFrame(jitter);
+    };
+    raf = requestAnimationFrame(jitter);
+    return () => cancelAnimationFrame(raf);
+  }, [text]);
+  return (
+    <span className="text-green-400 drop-shadow-[0_0_6px_rgba(34,197,94,0.7)] select-none">
+      {glitch}
+    </span>
+  );
+}
+
+function TypeLine({ children, delay = 0 }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setVisible(true), delay);
+    return () => clearTimeout(t);
+  }, [delay]);
+  return (
+    <div className={`transition-opacity duration-700 ${visible ? "opacity-100" : "opacity-0"}`}>
+      {children}
+    </div>
+  );
+}
+
+export default function App() {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+  const [attempts, setAttempts] = useState(0);
+
+  const isAdmin = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("admin") === "1";
+
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    setAttempts((a) => a + 1);
+    try {
+      for (const payload of DATA) {
+        const dec = await tryDecrypt(code.trim(), payload);
+        if (dec && dec.message) {
+          setResult(dec);
+          setBusy(false);
+          return;
+        }
+      }
+      setError("Incorrect key. Riddle me this: try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-black to-[#0a0f0a] text-green-300 flex items-center justify-center p-6">
+      <div className="w-full max-w-2xl">
+        <header className="mb-8 text-center">
+          <h1 className="font-mono text-3xl md:text-4xl tracking-wider">
+            <GlitchText text="/riddle-me-this" />
+          </h1>
+          <p className="mt-2 font-mono text-sm opacity-80">Access requires a valid cipher key</p>
+        </header>
+
+        {!result && (
+          <div className="rounded-2xl border border-green-700/40 bg-black/40 shadow-lg shadow-green-800/20 p-6">
+            <TerminalIntro />
+            <form onSubmit={onSubmit} className="mt-6">
+              <label className="block font-mono text-sm mb-2">ENTER KEY</label>
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="e.g., red-sunrise-42"
+                className="w-full font-mono bg-black/60 border border-green-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-green-500/60 text-green-200"
+                autoFocus
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="mt-4 w-full rounded-xl bg-green-600/90 hover:bg-green-500 transition-colors px-4 py-3 font-semibold text-black"
+              >
+                {busy ? "Decrypting…" : "Unlock"}
+              </button>
+              <div className="mt-3 text-xs font-mono opacity-75">Attempts: {attempts}</div>
+              {error && <div className="mt-3 text-rose-400 font-mono text-sm">{error}</div>}
+            </form>
+          </div>
+        )}
+
+        {result && <RevealCard result={result} />}
+
+        {isAdmin && <AdminEncryptor />}
+
+        <footer className="mt-8 text-center text-xs font-mono opacity-60">
+          <span>Tip: print QR codes with their riddle, pointing here. Each friend’s key reveals their own message.</span>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function TerminalIntro() {
+  const lines = [
+    "> Initializing access portal…",
+    "> Establishing secure channel…",
+    "> Submit your cipher key to proceed.",
+  ];
+  return (
+    <div className="font-mono text-sm space-y-1">
+      {lines.map((ln, i) => (
+        <TypeLine key={i} delay={400 * i}>
+          <div className="text-green-400">{ln}</div>
+        </TypeLine>
+      ))}
+    </div>
+  );
+}
+
+function RevealCard({ result }) {
+  return (
+    <div className="rounded-2xl border border-green-700/40 bg-black/50 shadow-xl shadow-green-800/30 p-6">
+      <div className="font-mono text-xs uppercase tracking-widest opacity-70 mb-2">Decryption successful</div>
+      <h2 className="text-2xl md:text-3xl font-bold text-green-400 drop-shadow-[0_0_6px_rgba(34,197,94,0.6)]">
+        Hey {result.to || "Friend"}, will you be my groomsman?
+      </h2>
+      <p className="mt-4 leading-relaxed text-green-200/90">
+        {result.message}
+      </p>
+      {result.details && (
+        <div className="mt-4 text-sm text-green-300/80 font-mono">
+          <div>Date: {result.details.date}</div>
+          <div>Location: {result.details.location}</div>
+          {result.details.link && (
+            <div>
+              Details: <a className="underline text-green-400" href={result.details.link} target="_blank" rel="noreferrer">Open</a>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="mt-6">
+        <a
+          href="#"
+          onClick={() => window.print()}
+          className="inline-block rounded-xl bg-green-600/90 hover:bg-green-500 transition-colors px-4 py-2 font-semibold text-black"
+        >
+          Save/Print
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function AdminEncryptor() {
+  const [pass, setPass] = useState("");
+  const [to, setTo] = useState("");
+  const [message, setMessage] = useState("I wouldn’t want to do this without you. Suit up and stand with me on the big day?");
+  const [date, setDate] = useState("September 27, 2026");
+  const [location, setLocation] = useState("Philadelphia, PA");
+  const [link, setLink] = useState("");
+  const [out, setOut] = useState("");
+
+  const onGen = async () => {
+    const payload = await encryptMessage(pass, {
+      to,
+      message,
+      details: { date, location, link },
+    });
+    const id = (to || "friend").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+    setOut(
+      JSON.stringify(
+        {
+          id,
+          ...payload,
+        },
+        null,
+        2
+      )
+    );
+  };
+
+  return (
+    <div className="mt-8 rounded-2xl border border-cyan-700/40 bg-cyan-950/30 p-6">
+      <div className="font-mono text-xs uppercase tracking-widest opacity-75 mb-2">Admin: Encrypt new entry</div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div className="space-y-3">
+          <label className="block text-sm font-mono">Passphrase (share only with recipient)</label>
+          <input value={pass} onChange={(e) => setPass(e.target.value)} className="w-full font-mono bg-black/60 border border-cyan-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500/60 text-cyan-100" />
+          <label className="block text-sm font-mono">Recipient name</label>
+          <input value={to} onChange={(e) => setTo(e.target.value)} className="w-full font-mono bg-black/60 border border-cyan-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500/60 text-cyan-100" />
+          <label className="block text-sm font-mono">Date</label>
+          <input value={date} onChange={(e) => setDate(e.target.value)} className="w-full font-mono bg-black/60 border border-cyan-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500/60 text-cyan-100" />
+          <label className="block text-sm font-mono">Location</label>
+          <input value={location} onChange={(e) => setLocation(e.target.value)} className="w-full font-mono bg-black/60 border border-cyan-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500/60 text-cyan-100" />
+          <label className="block text-sm font-mono">Optional link (details)</label>
+          <input value={link} onChange={(e) => setLink(e.target.value)} className="w-full font-mono bg-black/60 border border-cyan-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500/60 text-cyan-100" />
+        </div>
+        <div className="space-y-3">
+          <label className="block text-sm font-mono">Message</label>
+          <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={8} className="w-full font-mono bg-black/60 border border-cyan-700/40 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-cyan-500/60 text-cyan-100" />
+          <button onClick={onGen} className="w-full rounded-xl bg-cyan-600/90 hover:bg-cyan-500 transition-colors px-4 py-3 font-semibold text-black">Generate encrypted entry</button>
+        </div>
+      </div>
+      <div className="mt-4">
+        <label className="block text-sm font-mono mb-2">Paste this object into the DATA array at the top:</label>
+        <pre className="text-xs bg-black/70 p-3 rounded-xl overflow-auto max-h-60 border border-cyan-700/30 text-cyan-200 whitespace-pre-wrap">{out || "(click Generate)"}</pre>
+      </div>
+      <div className="mt-2 text-xs font-mono opacity-70">Security note: All encryption happens locally in the browser. Keep passphrases short but memorable (two words + number works well). Don’t reuse a passphrase across recipients if you want truly unique keys.</div>
+    </div>
+  );
+}
